@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Document Screening Dashboard</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#1d2330;--muted:#6b7385;--line:#e1e4ea;--accent:#2f5bea;
+--ok:#1a8f4c;--warn:#c27a00;--bad:#c9302c}
+@media (prefers-color-scheme:dark){:root{--bg:#14171d;--card:#1d222b;--text:#e8ebf1;--muted:#98a1b3;--line:#2c3340;--accent:#6c8cff;
+--ok:#3ecf7d;--warn:#f0b341;--bad:#ff6b66}}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--text)}
+header{padding:18px 24px;border-bottom:1px solid var(--line);background:var(--card)}
+header h1{margin:0;font-size:20px}header p{margin:4px 0 0;color:var(--muted);font-size:13px}
+main{max-width:1100px;margin:0 auto;padding:20px;display:grid;gap:18px;grid-template-columns:1fr 1fr}
+@media(max-width:850px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+.card h2{margin:0 0 12px;font-size:15px}
+.full{grid-column:1/-1}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input[type=file]{width:100%}
+button{margin-top:14px;background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 16px;font-size:14px;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600}
+tr.row{cursor:pointer}tr.row:hover{background:var(--bg)}
+.badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;color:#fff}
+.ACCEPT{background:var(--ok)}.REVIEW{background:var(--warn)}.REJECT{background:var(--bad)}
+.big{font-size:34px;font-weight:700}
+.bar{height:9px;background:var(--line);border-radius:5px;overflow:hidden;margin:4px 0 10px}
+.bar>div{height:100%;background:var(--accent)}
+.pass{color:var(--ok)}.fail{color:var(--bad)}
+.muted{color:var(--muted)}
+.err{color:var(--bad);margin-top:10px;font-size:13px}
+pre{white-space:pre-wrap;font-size:12px;background:var(--bg);padding:10px;border-radius:8px;max-height:160px;overflow:auto}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header><h1>AI-Based Fake Identity &amp; Document Screening</h1>
+<p>Upload a document image, review the risk verdict, and browse past screenings.</p></header>
+<main>
+  <section class="card">
+    <h2>New screening</h2>
+    <label for="doc">Document image (required)</label>
+    <input id="doc" type="file" accept="image/*">
+    <label for="selfie">Selfie (optional, enables face verification)</label>
+    <input id="selfie" type="file" accept="image/*">
+    <button id="run">Run screening</button>
+    <div id="err" class="err"></div>
+  </section>
+
+  <section class="card">
+    <h2>Result</h2>
+    <div id="result" class="muted">No screening run yet.</div>
+  </section>
+
+  <section class="card full">
+    <h2>Findings</h2>
+    <div class="scroll"><table><thead><tr><th>Module</th><th>Check</th><th>Status</th><th>Severity</th><th>Detail</th></tr></thead>
+    <tbody id="findings"><tr><td colspan="5" class="muted">Nothing to show.</td></tr></tbody></table></div>
+  </section>
+
+  <section class="card full">
+    <h2>History</h2>
+    <div class="scroll"><table><thead><tr><th>ID</th><th>Time (UTC)</th><th>Document</th><th>Risk</th><th>Verdict</th></tr></thead>
+    <tbody id="history"></tbody></table></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+function el(tag, text, cls){
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+function showReport(r){
+  const box = $("result");
+  box.className = "";
+  box.replaceChildren();
+  const risk = r.risk || {};
+  box.append(el("div", String(risk.risk_score ?? "-"), "big"));
+  box.append(el("span", risk.verdict || "?", "badge " + (risk.verdict || "")));
+  box.append(el("p", "Document: " + (r.document || "-"), "muted"));
+
+  const scores = risk.module_scores || {};
+  Object.keys(scores).forEach(k => {
+    box.append(el("div", k + ": " + scores[k] + "/100"));
+    const bar = el("div", undefined, "bar");
+    const fill = el("div"); fill.style.width = Math.min(100, scores[k]) + "%";
+    bar.append(fill); box.append(bar);
+  });
+  if (r.mrz_lines){
+    box.append(el("pre", r.mrz_lines.join("\n")));
+    const n = (r.mrz_corrections || []).length;
+    if (n){ box.append(el("p", n + " OCR character correction(s) applied: " + r.mrz_corrections.join("; "), "muted")); }
+  }
+  else { box.append(el("p", "MRZ could not be read from this image.", "muted")); }
+
+  const tbody = $("findings");
+  tbody.replaceChildren();
+  let any = false;
+  Object.values(r.modules || {}).forEach(m => (m.findings || []).forEach(f => {
+    any = true;
+    const tr = document.createElement("tr");
+    tr.append(el("td", f.module), el("td", f.name),
+      el("td", f.passed ? "PASS" : "FAIL", f.passed ? "pass" : "fail"),
+      el("td", f.severity), el("td", f.detail));
+    tbody.append(tr);
+  }));
+  if (!any){ const tr = document.createElement("tr"); tr.append(el("td","No findings.","muted")); tbody.append(tr); }
+}
+
+async function loadHistory(){
+  const tbody = $("history");
+  try{
+    const res = await fetch("/api/screenings");
+    const rows = await res.json();
+    tbody.replaceChildren();
+    if (!rows.length){ const tr=document.createElement("tr"); tr.append(el("td","No saved screenings yet.","muted")); tbody.append(tr); return; }
+    rows.forEach(r => {
+      const tr = document.createElement("tr"); tr.className = "row";
+      tr.append(el("td", r.id), el("td", r.created_at.replace("T"," ").slice(0,19)),
+        el("td", r.document_name), el("td", r.risk_score));
+      const td = document.createElement("td"); td.append(el("span", r.verdict, "badge " + r.verdict)); tr.append(td);
+      tr.onclick = async () => {
+        const d = await (await fetch("/api/screenings/" + r.id)).json();
+        showReport(d); window.scrollTo({top:0, behavior:"smooth"});
+      };
+      tbody.append(tr);
+    });
+  }catch(e){ tbody.replaceChildren(); const tr=document.createElement("tr"); tr.append(el("td","Could not load history.","err")); tbody.append(tr); }
+}
+
+$("run").onclick = async () => {
+  const doc = $("doc").files[0], selfie = $("selfie").files[0];
+  $("err").textContent = "";
+  if (!doc){ $("err").textContent = "Choose a document image first."; return; }
+  const fd = new FormData();
+  fd.append("document", doc);
+  if (selfie) fd.append("selfie", selfie);
+  const btn = $("run"); btn.disabled = true; btn.textContent = "Screening...";
+  try{
+    const res = await fetch("/api/screen", {method:"POST", body: fd});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Request failed");
+    showReport(data);
+    loadHistory();
+  }catch(e){ $("err").textContent = e.message; }
+  finally{ btn.disabled = false; btn.textContent = "Run screening"; }
+};
+
+loadHistory();
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+opencv-python
+numpy
+Pillow
+pytesseract
+flask
+# Optional (better face matching; needs dlib build tools):
+# face_recognition
